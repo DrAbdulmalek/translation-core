@@ -5,12 +5,16 @@
 - DeepLTranslator   (deepl REST)
 - HFTranslator      (Helsinki-NLP / NLLB عبر transformers — تحميل كسول)
 - FinetunedTranslator (نماذج مُدرَّبة محليًا على TED — finetune/) — يعيد TranslationResult
+- OllamaTranslator  (نماذج LLM محلية عبر خدمة Ollama على localhost — بلا بوابة السحابة)
 - MultiLangTranslator (10 لغات RTL/LTR عبر registry)
 الواجهة الموحدة: translate(text, src, tgt) -> TranslationResult
 """
+import json
 import logging
 import os
 import re
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -278,11 +282,93 @@ class FinetunedTranslator(BaseTranslator):
         )
 
 
+class OllamaTranslator(BaseTranslator):
+    """محرك محلي عبر Ollama (افتراضيًا http://localhost:11434) — بلا بوابة السحابة.
+
+    Ollama خدمة محلية بالكامل: الطلب لا يخرج من الجهاز، لذا لا يخضع
+    لبوابة RemoteTranslationBlocked — السياسة (policy.py) تحكم مزودي
+    السحابة فقط (Google/DeepL). يعلن meta={"local": True} دائمًا لتفريق
+    نتائجه في السجلات والتدقيق. النموذج الافتراضي "llama3.1" يُستبدل عبر
+    OLLAMA_MODEL أو model=...، والمضيف عبر OLLAMA_HOST أو host=...،
+    والتبعيات صفرية (stdlib فقط) — لا تُضاف لحزمة الأساس.
+    """
+
+    engine = "ollama"
+
+    _LANG_NAMES = {
+        "ar": "Arabic", "en": "English", "fr": "French", "de": "German",
+        "es": "Spanish", "tr": "Turkish", "ru": "Russian", "zh": "Chinese",
+        "ja": "Japanese", "pt": "Portuguese",
+    }
+
+    def __init__(
+        self,
+        model: Optional[str] = None,
+        host: Optional[str] = None,
+        timeout: float = 120.0,
+        policy: Optional[TranslationPolicy] = None,
+        **kwargs,
+    ):
+        self.engine = "ollama"
+        self.model = model or os.environ.get("OLLAMA_MODEL", "llama3.1")
+        self.host = (
+            host or os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+        ).rstrip("/")
+        self.timeout = timeout
+        # محلي بالكامل — تُحفظ للتوثيق فقط ولا تُطبَّق كبوابة خروج
+        self.policy = policy or DEFAULT_TRANSLATION_POLICY
+
+    def _build_prompt(self, text: str, src: str, tgt: str) -> list:
+        tgt_name = self._LANG_NAMES.get(tgt.lower(), tgt)
+        system = (
+            "You are a professional translator. Output ONLY the translation "
+            "of the user text — no explanations, no notes, no quotes."
+        )
+        if src and src.lower() != "auto":
+            src_name = self._LANG_NAMES.get(src.lower(), src)
+            user = f"Translate the following {src_name} text into {tgt_name}:\n\n{text}"
+        else:
+            user = f"Translate the following text into {tgt_name}:\n\n{text}"
+        return [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+    def _post_chat(self, messages: list) -> dict:
+        """نقطة النقل الوحيدة — تُستبدل (monkeypatch) في الاختبارات offline."""
+        payload = {"model": self.model, "messages": messages, "stream": False}
+        req = urllib.request.Request(
+            self.host + "/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError) as exc:
+            raise RuntimeError(
+                f"Ollama غير متاح على {self.host} — شغّل الخدمة محليًا "
+                f"(ollama serve) وتأكد من سحب النموذج ({self.model}). السبب: {exc}"
+            ) from exc
+
+    def translate(self, text: str, src: str = "auto", tgt: str = "ar") -> TranslationResult:
+        if not text.strip():
+            return TranslationResult("", self.engine, src, tgt)
+        data = self._post_chat(self._build_prompt(text, src, tgt))
+        content = (data.get("message") or {}).get("content", "").strip()
+        return TranslationResult(
+            content, self.engine, src, tgt,
+            meta={"local": True, "model": self.model, "host": self.host},
+        )
+
+
 _ENGINES = {
     "google": GoogleTranslator,
     "deepl": DeepLTranslator,
     "hf": HFTranslator,
     "finetuned": FinetunedTranslator,
+    "ollama": OllamaTranslator,
 }
 
 
