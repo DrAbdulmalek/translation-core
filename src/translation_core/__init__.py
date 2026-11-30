@@ -24,6 +24,7 @@ from .translator import (
     GoogleTranslator,
     HFTranslator,
     MultiLangTranslator,
+    OllamaTranslator,
     TranslationResult,
     Translator,
 )
@@ -31,13 +32,13 @@ from .quality import QualityEvaluator, QualityScore
 from .tm import TranslationMemory, TranslationUnit
 from .glossary import Glossary, GlossaryViolation
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "LanguageRegistry", "get_registry",
     "TranslationPolicy", "RemoteTranslationBlocked", "DEFAULT_TRANSLATION_POLICY",
     "BaseTranslator", "GoogleTranslator", "DeepLTranslator", "HFTranslator",
-    "FinetunedTranslator", "Translator", "MultiLangTranslator",
+    "FinetunedTranslator", "OllamaTranslator", "Translator", "MultiLangTranslator",
     "TranslationResult",
     "QualityEvaluator", "QualityScore",
     "TranslationMemory", "TranslationUnit",
